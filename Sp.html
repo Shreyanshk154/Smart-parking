@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SmartPark India | ₹ Parking Solutions</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+#map{height:320px;border-radius:12px;z-index:1}
+.slot{transition:all .2s;border:2px solid transparent}
+.occupied{background:#ef4444;cursor:not-allowed;opacity:.6}
+.available{background:#22c55e;cursor:pointer}
+.dim{background:#94a3b8;cursor:not-allowed;opacity:.5}
+.selected{background:#3b82f6;border-color:#1e3a8a;transform:scale(1.05)}
+.plate{background:#fde047;border:2px solid #111;border-radius:6px;font-family:monospace;font-weight:800;letter-spacing:.1em;padding:2px 10px;display:inline-block}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:9999;max-width:90%}
+</style>
+</head>
+<body class="bg-slate-50 font-sans text-slate-800">
+
+<div id="toast" class="hidden bg-slate-900 text-white text-sm px-4 py-3 rounded-xl shadow-xl"></div>
+
+<section id="auth-screen" class="min-h-screen flex items-center justify-center p-4">
+  <div class="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md text-center border-t-4 border-orange-500">
+    <h1 class="text-4xl font-extrabold mb-2 text-slate-900">Smart<span class="text-blue-600">Park</span></h1>
+    <p class="text-slate-500 mb-8 font-medium">India's Smartest Parking App</p>
+    <div class="text-left mb-6">
+      <label class="block text-sm font-semibold mb-2">Email Address</label>
+      <input type="email" id="userEmail" placeholder="e.g. rahul@example.com" class="w-full p-4 bg-slate-100 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none">
+    </div>
+    <button onclick="handleLogin()" class="w-full bg-blue-600 text-white py-4 rounded-xl font-bold shadow-lg hover:bg-blue-700">Login with Email</button>
+  </div>
+</section>
+
+<section id="main-dashboard" class="hidden pb-12">
+  <nav class="bg-white shadow-sm p-4 mb-6 sticky top-0 z-10">
+    <div class="max-w-5xl mx-auto flex justify-between items-center">
+      <span class="font-bold text-xl text-blue-600">SmartPark</span>
+      <div class="flex items-center gap-4">
+        <span id="displayEmail" class="hidden md:block text-sm text-slate-500"></span>
+        <button onclick="logout()" class="text-xs bg-red-50 px-3 py-1 rounded text-red-600 font-bold uppercase">Logout</button>
+      </div>
+    </div>
+  </nav>
+
+  <div class="max-w-5xl mx-auto px-4 grid grid-cols-1 lg:grid-cols-3 gap-8">
+    <div class="lg:col-span-2 space-y-6">
+
+      <div class="bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
+        <div class="flex justify-between items-center mb-3 flex-wrap gap-2">
+          <h3 class="font-bold text-lg" id="location-title">📍 Finding your location…</h3>
+          <label class="text-xs flex items-center gap-1"><input type="checkbox" id="safeOnly" onchange="renderChips()"> 🎥 CCTV lots only</label>
+        </div>
+        <div id="lot-chips" class="flex gap-2 overflow-x-auto pb-3"></div>
+        <div id="map"></div>
+      </div>
+
+      <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+        <div class="flex justify-between items-start flex-wrap gap-3 mb-2">
+          <h3 class="font-bold text-lg">🚗 Select Available Slot</h3>
+          <span id="surge" class="text-xs font-bold px-2 py-1 rounded-full bg-slate-100"></span>
+        </div>
+        <div class="flex gap-3 items-center flex-wrap mb-3">
+          <select id="vType" onchange="vehicleChanged()" class="p-2 bg-slate-50 border rounded-lg text-sm">
+            <option value="Hatchback">Hatchback / Sedan</option>
+            <option value="SUV">SUV / Luxury</option>
+            <option value="Two-Wheeler">Two-Wheeler</option>
+          </select>
+          <label class="text-sm flex items-center gap-1"><input type="checkbox" id="evOnly" onchange="refresh()"> ⚡ EV charging only</label>
+        </div>
+        <p id="fit-note" class="text-xs text-slate-500 mb-3"></p>
+        <div class="grid grid-cols-3 md:grid-cols-5 gap-3" id="slot-grid"></div>
+        <p class="text-[11px] text-slate-400 mt-3">2W = two-wheeler bay · CAR = standard · SUV = wide bay · ⚡ = EV charger · ★ = tightest fit for your vehicle</p>
+        <div class="mt-4 p-3 bg-slate-900 rounded-xl">
+          <p class="text-[11px] text-green-400 font-semibold mb-1">● Live sensor feed</p>
+          <div id="feed" class="text-[11px] font-mono text-slate-300 space-y-0.5"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="space-y-6">
+      <div id="active" class="hidden bg-white p-6 rounded-2xl shadow-md border-2 border-green-500"></div>
+
+      <div id="booking-form" class="bg-white p-6 rounded-2xl shadow-md border-2 border-blue-500 hidden">
+        <h3 class="font-bold text-xl mb-4 text-blue-800">Booking: Slot #<span id="selected-slot-id"></span></h3>
+        <div class="space-y-4">
+          <input type="text" id="vNo" placeholder="Vehicle No (DL 01 AB 1234)" class="w-full p-3 bg-slate-50 border rounded-lg uppercase">
+          <input type="number" id="hours" value="1" min="1" max="24" oninput="quote()" placeholder="Hours" class="w-full p-3 bg-slate-50 border rounded-lg">
+          <label id="evRow" class="hidden text-sm flex items-center gap-2"><input type="checkbox" id="ev" onchange="quote()"> ⚡ Add EV charging (₹80/hr)</label>
+          <div class="border-t pt-3">
+            <div class="flex justify-between items-center">
+              <span class="text-slate-500">Total Amount:</span>
+              <span class="text-2xl font-black text-blue-600" id="price">₹0</span>
+            </div>
+            <p id="why" class="text-[11px] text-slate-400 mt-1"></p>
+          </div>
+          <button onclick="confirmBooking()" class="w-full bg-green-600 text-white py-4 rounded-xl font-bold hover:bg-green-700 shadow-md">Pay via UPI / Card</button>
+        </div>
+      </div>
+
+      <div class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+        <h3 class="font-bold text-lg mb-4">🕒 Booking History</h3>
+        <div id="history-list" class="space-y-4"><p class="text-slate-400 text-sm italic">No history yet.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const inr = new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',maximumFractionDigits:0}).format;
+const $ = id => document.getElementById(id);
+const VT = {Hatchback:{size:'CAR',m:1}, SUV:{size:'SUV',m:1.5}, 'Two-Wheeler':{size:'2W',m:.5}};
+const FIT = {'2W':['2W','CAR','SUV'], CAR:['CAR','SUV'], SUV:['SUV']}; // ordered tightest fit first
+const SZ = {t:'2W', c:'CAR', s:'SUV', e:'CAR'};
+const mk = (id,name,lat,lng,base,cctv,pat) => ({id,name,lat,lng,base,cctv,
+  slots: pat.split('').map((c,i)=>({id:id*100+i+1, size:SZ[c], ev:c==='e', occ:Math.random()<.4}))});
+let lots = [];
+
+// Demo parking lots are generated around the visitor's GPS location.
+function createNearbyLots(lat, lng) {
+  const locations = [
+    { name: 'Nearby Parking 1', dLat: 0.0030, dLng: 0.0040 },
+    { name: 'Nearby Parking 2', dLat: -0.0040, dLng: 0.0060 },
+    { name: 'Nearby Parking 3', dLat: 0.0060, dLng: -0.0050 },
+    { name: 'Nearby Parking 4', dLat: -0.0050, dLng: -0.0040 }
+  ];
+  lots = locations.map((p, i) =>
+    mk(i + 1, p.name, lat + p.dLat, lng + p.dLng, 40 + i * 10, i % 2, 'ttcccesss')
+  );
+  lotId = 1;
+}
+let map, lotId = 1, sel = null, S = null, feed = [], started = false;
+let userLocation = null;
+const cur = () => lots.find(l => l.id === lotId);
+const freeCount = l => l.slots.filter(s => !s.occ).length;
+const order = () => FIT[VT[$('vType').value].size];
+const usable = s => !s.occ && order().includes(s.size) && (!$('evOnly').checked || s.ev);
+function best(){ let b = null; cur().slots.forEach(s => { if(usable(s) && (!b || order().indexOf(s.size) < order().indexOf(b.size))) b = s; }); return b; }
+function toast(m){ const t=$('toast'); t.textContent=m; t.classList.remove('hidden'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.add('hidden'),3500); }
+const save = () => localStorage.setItem('parkActive', JSON.stringify(S));
+
+const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
+function handleLogin(){
+  const email = $('userEmail').value.trim().toLowerCase();
+  if(!EMAIL_RE.test(email)) return toast('Enter a valid email address (e.g. rahul@example.com)');
+  localStorage.setItem('parkUser',email); initApp(email);
+}
+$('userEmail').addEventListener('keydown', e => { if(e.key === 'Enter') handleLogin(); });
+
+function initApp(email){
+  $('auth-screen').classList.add('hidden');
+  $('main-dashboard').classList.remove('hidden');
+  $('displayEmail').innerText = email;
+
+  if(!map){
+    map = L.map('map').setView([26.9124,75.7873],11); // temporary Jaipur view while GPS is requested
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+    locateUser();
+  }
+  if(!started){ started = true; setInterval(simulate,4000); setInterval(tick,1000); }
+}
+
+// Ask for GPS permission, then create demo lots around the detected position.
+function locateUser(){
+  const title = $('location-title');
+  if(!navigator.geolocation){
+    title.textContent = '📍 GPS is not supported by this browser.';
+    return;
+  }
+  title.textContent = '📍 Requesting location permission…';
+  navigator.geolocation.getCurrentPosition(async pos => {
+    const lat = pos.coords.latitude, lng = pos.coords.longitude;
+    userLocation = {lat, lng};
+    createNearbyLots(lat, lng);
+
+    if(window.userMarker) map.removeLayer(window.userMarker);
+    window.userMarker = L.marker([lat,lng]).addTo(map).bindPopup('Your current location');
+
+    lots.forEach(l => {
+      l.mk = L.circleMarker([l.lat,l.lng],{radius:12,weight:3,fillOpacity:.8}).addTo(map);
+      l.mk.on('click',()=>setLot(l.id));
+    });
+    map.setView([lat,lng],14);
+
+    // Restore active booking against the newly generated lot/slot IDs.
+    S = JSON.parse(localStorage.getItem('parkActive') || 'null');
+    if(S){
+      const bookedLot = lots.find(x=>x.id===S.lot);
+      const bookedSlot = bookedLot && bookedLot.slots.find(x=>x.id===S.slot);
+      if(bookedSlot) bookedSlot.occ = true;
+      else { S = null; localStorage.removeItem('parkActive'); }
+    }
+
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`);
+      if(!r.ok) throw new Error('Reverse geocoding failed');
+      const data = await r.json(), a = data.address || {};
+      const place = a.city || a.town || a.village || a.county || a.state || 'your area';
+      title.textContent = `📍 Parking lots near ${place}`;
+    } catch(e) {
+      title.textContent = '📍 Parking lots near your current location';
+    }
+    refresh(); renderActive(); loadHistory();
+  }, error => {
+    title.textContent = '📍 Location permission denied or unavailable.';
+    toast('Allow location access in your browser and reload the page.');
+  }, {enableHighAccuracy:true, timeout:15000, maximumAge:0});
+}
+
+// Simulated IoT sensors: random slots change state, the app updates live
+function simulate(){
+  const l = lots[Math.floor(Math.random()*lots.length)];
+  const s = l.slots[Math.floor(Math.random()*l.slots.length)];
+  if(S && S.slot === s.id) return;
+  s.occ = !s.occ;
+  feed.unshift(`${new Date().toLocaleTimeString('en-IN')} · ${l.name} · slot ${s.id} → ${s.occ?'occupied':'free'}`);
+  feed = feed.slice(0,3);
+  if(sel && sel.id === s.id && s.occ){ sel = null; $('booking-form').classList.add('hidden'); toast('That slot was just taken. Pick another.'); }
+  refresh();
+}
+
+function refresh(){ renderChips(); renderSlots(); updateMarkers(); renderSurge(); $('feed').innerHTML = feed.map(f=>`<div>${f}</div>`).join('') || '<div>Waiting for sensor events…</div>'; if(sel) quote(); }
+
+function renderChips(){
+  const c = $('lot-chips'); c.innerHTML = '';
+  lots.filter(l => !$('safeOnly').checked || l.cctv).forEach(l => {
+    const b = document.createElement('button');
+    b.className = `shrink-0 text-left px-3 py-2 rounded-xl text-xs font-semibold border ${l.id===lotId?'bg-blue-600 text-white border-blue-600':'bg-white border-slate-300'}`;
+    b.innerHTML = `${l.name}<br><span class="font-normal">${freeCount(l)} free${l.cctv?' · 🎥 CCTV':''}</span>`;
+    b.onclick = () => setLot(l.id); c.appendChild(b);
+  });
+}
+
+function updateMarkers(){
+  lots.forEach(l => {
+    const r = freeCount(l)/l.slots.length, col = r>.5?'#22c55e':r>.25?'#f59e0b':'#ef4444';
+    l.mk.setStyle({color:col,fillColor:col, weight: l.id===lotId?5:2});
+    l.mk.bindPopup(`<b>${l.name}</b><br>Free: ${freeCount(l)} / ${l.slots.length}<br>Base ${inr(l.base)}/hr`);
+  });
+}
+
+function setLot(id){ lotId = id; sel = null; $('booking-form').classList.add('hidden'); const l = cur(); map.flyTo([l.lat,l.lng],14); refresh(); }
+function vehicleChanged(){ if(sel && !order().includes(sel.size)){ sel = null; $('booking-form').classList.add('hidden'); } refresh(); }
+
+function renderSlots(){
+  const g = $('slot-grid'), b = best(); g.innerHTML = '';
+  cur().slots.forEach(s => {
+    const ok = usable(s), d = document.createElement('div');
+    d.className = `slot h-16 flex flex-col items-center justify-center rounded-xl text-white font-bold text-xs ${s.occ?'occupied':ok?'available':'dim'} ${sel&&sel.id===s.id?'selected':''}`;
+    d.innerHTML = `<span>${s.id}${s===b?' ★':''}</span><span class="text-[10px] font-normal">${s.occ?'FULL':s.size+(s.ev?' ⚡':'')}</span>`;
+    if(ok) d.onclick = () => pick(s);
+    g.appendChild(d);
+  });
+  $('fit-note').textContent = b ? `Best fit for your vehicle: slot ${b.id} ★` : 'No matching slot free here. Try another lot.';
+}
+
+function pick(s){
+  sel = s; $('booking-form').classList.remove('hidden'); $('selected-slot-id').innerText = s.id;
+  $('evRow').classList.toggle('hidden', !s.ev); $('ev').checked = false; renderSlots(); quote();
+}
+
+// Dynamic pricing: base × vehicle size × live demand × peak-hour
+function calc(h){
+  const l = cur(), v = VT[$('vType').value], occ = 1 - freeCount(l)/l.slots.length, hr = new Date().getHours();
+  const peak = (hr>=9&&hr<11)||(hr>=17&&hr<20), demand = 1 + occ*.6, pk = peak?1.2:1;
+  const rate = Math.round(l.base*v.m*demand*pk);
+  return {rate, demand, pk, v:v.m, park:rate*h, ev:(sel&&sel.ev&&$('ev').checked)?80*h:0};
+}
+function renderSurge(){
+  const d = calc(1).demand, el = $('surge');
+  el.textContent = d>1.35?`High demand ×${d.toFixed(2)}`:d>1.15?`Moderate demand ×${d.toFixed(2)}`:`Low demand ×${d.toFixed(2)}`;
+  el.className = 'text-xs font-bold px-2 py-1 rounded-full ' + (d>1.35?'bg-red-100 text-red-700':d>1.15?'bg-amber-100 text-amber-700':'bg-green-100 text-green-700');
+}
+function quote(){
+  const h = Math.max(1, +$('hours').value || 1), q = calc(h);
+  $('price').innerText = inr(q.park + q.ev);
+  $('why').textContent = `Base ${inr(cur().base)}/hr × vehicle ${q.v} × demand ${q.demand.toFixed(2)}${q.pk>1?' × peak 1.2':''} = ${inr(q.rate)}/hr${q.ev?' + EV charging':''}`;
+  return q;
+}
+
+function confirmBooking(){
+  if(S) return toast('Finish your current parking first.');
+  const vNo = $('vNo').value.trim().toUpperCase(), h = +$('hours').value;
+  if(!/^[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,3}\s?\d{4}$/.test(vNo) || h < 1) return toast('Enter a valid plate (DL 01 AB 1234) and hours.');
+  const q = quote(); sel.occ = true;
+  S = {lot:lotId, lotName:cur().name, slot:sel.id, vNo, vType:$('vType').value, start:Date.now(), hours:h, park:q.park, ev:q.ev, rate:q.rate, state:'booked'};
+  save(); sel = null; $('booking-form').classList.add('hidden'); $('vNo').value = '';
+  refresh(); renderActive(); toast(`Booked for ${vNo}. Paid via UPI.`);
+}
+
+function renderActive(){
+  const a = $('active');
+  if(!S){ a.classList.add('hidden'); return; }
+  a.classList.remove('hidden');
+  const parked = S.state === 'parked';
+  a.innerHTML = `
+    <h3 class="font-bold text-lg mb-3 text-green-700">Active parking</h3>
+    <span class="plate">${S.vNo}</span>
+    <p class="text-sm mt-2">${S.lotName} · Slot ${S.slot} · ${S.vType}</p>
+    <p class="text-xs text-slate-500">${parked?'Inside the lot':'Waiting for gate scan'}</p>
+    <p id="cd" class="text-2xl font-black mt-2"></p>
+    <div class="grid grid-cols-2 gap-2 mt-4 text-xs font-bold">
+      ${parked
+        ? `<button onclick="exitPark()" class="col-span-2 bg-green-600 text-white py-3 rounded-lg">Exit gate: auto-pay</button>`
+        : `<button onclick="enterPark()" class="col-span-2 bg-blue-600 text-white py-3 rounded-lg">Simulate plate scan at entry</button>`}
+      <button onclick="extend()" class="bg-slate-100 py-2 rounded-lg">+1 hour</button>
+      <button onclick="findCar()" class="bg-slate-100 py-2 rounded-lg">Find my car</button>
+      <button onclick="skip()" class="col-span-2 bg-amber-50 text-amber-700 py-2 rounded-lg">Demo: fast-forward 1 hour</button>
+    </div>`;
+  tick();
+}
+function tick(){
+  const el = $('cd'); if(!S || !el) return;
+  const left = S.start + S.hours*36e5 - Date.now(), m = Math.abs(Math.round(left/6e4)), t = `${Math.floor(m/60)}h ${m%60}m`;
+  el.textContent = left >= 0 ? `${t} left` : `Overstay ${t}`;
+  el.className = 'text-2xl font-black mt-2 ' + (left>=0?'text-slate-800':'text-red-600');
+  if(left < 0 && !S.over){ S.over = 1; save(); toast('Time is up. Overstay charges now apply. Extend or exit.'); }
+  else if(left >= 0 && left < 6e5 && !S.warn){ S.warn = 1; save(); toast('Less than 10 minutes left. Tap +1 hour to extend.'); }
+}
+function enterPark(){ S.state = 'parked'; S.start = Date.now(); save(); renderActive(); toast(`Plate ${S.vNo} read. Gate opened.`); }
+function extend(){ S.hours++; S.park += S.rate; S.warn = S.over = 0; save(); renderActive(); toast(`Extended 1 hour (+${inr(S.rate)}).`); }
+function skip(){ S.start -= 36e5; save(); tick(); }
+function findCar(){
+  if(!S) return toast('No active parking found.');
+  const l = lots.find(x=>x.id===S.lot);
+  if(!l) return toast('Parking location is unavailable.');
+  const destination = `${l.lat},${l.lng}`;
+  window.open(`https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=walking`,'_blank');
+}
+function exitPark(){
+  const l = lots.find(x=>x.id===S.lot), over = Math.max(0, Date.now() - (S.start + S.hours*36e5));
+  const pen = Math.ceil(over/36e5) * Math.round(l.base*1.5), total = S.park + S.ev + pen;
+  const hist = JSON.parse(localStorage.getItem('parkHistory') || '[]');
+  hist.unshift({lot:S.lotName, slot:S.slot, vNo:S.vNo, vType:S.vType, price:inr(total), pen,
+    date:new Date().toLocaleDateString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})});
+  localStorage.setItem('parkHistory', JSON.stringify(hist));
+  l.slots.find(x=>x.id===S.slot).occ = false; S = null; localStorage.removeItem('parkActive');
+  refresh(); renderActive(); loadHistory();
+  toast(`Gate opened. Auto-charged ${inr(total)}${pen?` (incl. ${inr(pen)} overstay)`:''}.`);
+}
+
+function loadHistory(){
+  const hist = JSON.parse(localStorage.getItem('parkHistory') || '[]'), c = $('history-list');
+  if(!hist.length){ c.innerHTML = '<p class="text-slate-400 text-sm italic">No history yet.</p>'; return; }
+  c.innerHTML = hist.map(i => `
+    <div class="p-3 border-l-4 border-green-500 bg-slate-50 rounded-r-lg">
+      <div class="flex justify-between items-start">
+        <div>
+          <p class="font-bold text-sm">${i.lot||''} · Slot ${i.slot} · ${i.vType}</p>
+          <p class="text-xs text-slate-500">${i.date}${i.pen?` · overstay ${inr(i.pen)}`:''}</p>
+        </div>
+        <p class="font-bold text-blue-700">${i.price}</p>
+      </div>
+      <p class="text-[10px] mt-1 font-mono bg-white inline-block px-1 border uppercase">${i.vNo}</p>
+    </div>`).join('');
+}
+
+function logout(){ localStorage.removeItem('parkUser'); location.reload(); }
+window.onload = () => { const u = localStorage.getItem('parkUser'); if(u && EMAIL_RE.test(u)) initApp(u); else localStorage.removeItem('parkUser'); };
+</script>
+</body>
+</html>
